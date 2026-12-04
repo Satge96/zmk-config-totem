@@ -91,6 +91,11 @@ rows = 4
 cols = 5
 row_offset = 0
 col_offset = 0
+# XIAO on-board battery divider: VBAT -> 1M -> P0.31 -> 510k -> P0.14.
+# P0.14 is pulled low at boot in src/xiao_vbat.rs.
+battery_adc_pin = "P0_31"
+adc_divider_measured = 510
+adc_divider_total = 1510
 
 [split.peripheral.matrix]
 matrix_type = "normal"
@@ -103,6 +108,10 @@ rows = 4
 cols = 5
 row_offset = 0
 col_offset = 5
+# Same XIAO battery divider as the left half.
+battery_adc_pin = "P0_31"
+adc_divider_measured = 510
+adc_divider_total = 1510
 
 [split.peripheral.matrix]
 matrix_type = "normal"
