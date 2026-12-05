@@ -54,8 +54,8 @@ use static_cell::ConstStaticCell;
 
 // ───────────────────────── Settings ─────────────────────────
 
-/// Backlight brightness in percent (1-100). Prospector's default fixed value is 50.
-const BRIGHTNESS_PERCENT: u16 = 60;
+/// Backlight brightness in percent (1-100) while in use. Prospector's default fixed value is 50.
+const BRIGHTNESS_PERCENT: u16 = 20;
 
 /// Backlight while idle, in percent (0 = off).
 const DIM_PERCENT: u16 = 10;
