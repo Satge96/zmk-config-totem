@@ -152,8 +152,8 @@ gap_timeout = "200ms"
 #   enable_flow_tap + prior_idle_time (150ms, above): fast typing -> always letters.
 HRM = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "200ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
 # Gui pinkies (A and O, and the same positions on qwerty): same as HRM but
-# hold_timeout 300ms, so a slow pinky roll stays a letter instead of Gui.
-HRM_GUI = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "300ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
+# hold_timeout 600ms, so a slow pinky roll stays a letter instead of Gui.
+HRM_GUI = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "600ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
 # Layer thumbs (LT keys): the layer turns on as soon as another key is pressed
 # while the thumb is down (hold_on_other_press), no 200ms wait.
 THUMB = { hold_on_other_press = true, hold_timeout = "200ms", gap_timeout = "200ms" }
