@@ -1,7 +1,7 @@
 //! Prospector screen for the TOTEM dongle.
 //!
 //! Hardware (same as carrefinho's Prospector):
-//!   Waveshare 1.69" IPS LCD (ST7789V2, 240x280) on SPIM3
+//!   Waveshare 1.69" IPS LCD (ST7789V2, 240x280) on SPIM2 at 8 MHz
 //!     D8  (P1.13) SCK      D10 (P1.15) MOSI     D9 (P1.14) CS
 //!     D7  (P1.12) DC       D3  (P0.29) RST      D6 (P1.11) backlight (PWM)
 //!
@@ -26,7 +26,7 @@ use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_nrf::gpio::{Level, Output, OutputDrive};
 use embassy_nrf::interrupt::typelevel::Binding;
-use embassy_nrf::peripherals::{P0_29, P1_11, P1_12, P1_13, P1_14, P1_15, PWM2, SPI3};
+use embassy_nrf::peripherals::{P0_29, P1_11, P1_12, P1_13, P1_14, P1_15, PWM2, SPI2};
 use embassy_nrf::pwm::{DutyCycle, SimpleConfig, SimplePwm};
 use embassy_nrf::{Peri, interrupt, spim};
 use embassy_futures::join::join;
@@ -121,8 +121,8 @@ pub struct Screen {
 
 #[allow(clippy::too_many_arguments)]
 pub async fn init(
-    spi: Peri<'static, SPI3>,
-    irq: impl Binding<interrupt::typelevel::SPIM3, spim::InterruptHandler<SPI3>> + 'static,
+    spi: Peri<'static, SPI2>,
+    irq: impl Binding<interrupt::typelevel::SPI2, spim::InterruptHandler<SPI2>> + 'static,
     sck: Peri<'static, P1_13>,
     mosi: Peri<'static, P1_15>,
     cs: Peri<'static, P1_14>,
@@ -137,9 +137,16 @@ pub async fn init(
     LAST_ACTIVITY_MS.store(now_ms(), Ordering::Relaxed);
     OFFLINE_SINCE_MS.store(now_ms(), Ordering::Relaxed);
 
-    // SPI bus, 32 MHz (SPIM3 is the only instance that can do it; Prospector runs 31 MHz).
+    // SPI bus on SPIM2 at 8 MHz, its maximum. Not SPIM3 (32 MHz): nRF52840
+    // anomaly 198 corrupts SPIM3 transmit data when the CPU touches the same
+    // RAM block during the DMA fetch, and with the BLE radio busy that
+    // happens. A corrupted address command draws a section at the wrong
+    // place (e.g. a battery panel at the top). Nordic's fix is a RAM block
+    // reserved for the SPIM3 buffer, which flip-link's layout (stack in the
+    // first 64 KB) rules out. At 8 MHz a full frame takes ~135 ms, a layer
+    // change ~70 ms, a battery update ~15 ms.
     let mut cfg = spim::Config::default();
-    cfg.frequency = spim::Frequency::M32;
+    cfg.frequency = spim::Frequency::M8;
     cfg.mode = spim::MODE_0;
     let bus = spim::Spim::new_txonly(spi, irq, sck, mosi, cfg);
     let cs = Output::new(cs, Level::High, OutputDrive::Standard);
