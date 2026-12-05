@@ -1,6 +1,6 @@
 # TOTEM – RMK v0.9.0 config
 # Three Seeed XIAO nRF52840 (XIAO BLE) boards:
-#   totem_dongle  = split central, USB to the host, SSD1306 128x64 OLED (DEBO OLED2 0.96)
+#   totem_dongle  = split central, USB to the host, Prospector screen (ST7789 240x280)
 #   totem_left    = split peripheral 0
 #   totem_right   = split peripheral 1
 #
@@ -80,19 +80,10 @@ matrix_type = "normal"
 row_pins = ["P0_02"]
 col_pins = ["P0_03"]
 
-# DEBO OLED2 0.96 (SSD1306, 128x64, I2C 0x3C): VCC->3V3, GND->GND, SDA->D4, SCL->D5
-[split.central.display]
-driver = "ssd1306"
-size = "128x64"
-rotation = 0
-renderer = "OledRenderer"
-min_render_interval = 33
-
-[split.central.display.protocol.i2c]
-instance = "TWISPI0"
-sda = "P0_04"
-scl = "P0_05"
-address = 0x3C
+# Screen: Prospector (Waveshare 1.69" ST7789, SPI). It is set up in Rust
+# (src/dongle.rs + src/prospector.rs), because keyboard.toml only supports
+# I2C OLEDs. Pins used on the dongle XIAO: D3 RST, D6 backlight, D7 DC,
+# D8 SCK, D9 CS, D10 MOSI. D4/D5 are left free for the optional light sensor.
 
 # Left half (peripheral 0). col2row (RMK default) like the ZMK shield.
 [[split.peripheral]]
