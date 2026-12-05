@@ -37,6 +37,8 @@ defmt = "1"
 defmt-rtt = "1"
 panic-probe = { version = "1", features = ["print-defmt"] }
 static_cell = "2"
+embassy-futures = "0.1"
+embassy-sync = "0.8"
 # Prospector screen (ST7789 240x280 over SPI). The lcd-async driver itself
 # comes from rmk (`rmk::display::lcd_async`, enabled by the `st7789` feature).
 embedded-graphics = "0.8"

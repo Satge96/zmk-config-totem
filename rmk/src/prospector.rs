@@ -12,19 +12,28 @@
 //! Only the parts of the screen that changed are redrawn and sent, so typing
 //! does not cause any SPI traffic unless a layer/modifier/battery changes.
 //!
+//! The backlight dims after a minute without typing, turns off after five,
+//! and turns off sooner when neither half is connected. Any key, layer change
+//! or a half reconnecting turns it back on (see `backlight_target`).
+//!
 //! The framebuffer stores 4 bits per pixel (a 16-colour palette, 33.6 KB)
 //! instead of Rgb565 (134.4 KB). With flip-link the stack gets whatever RAM
 //! the statics leave over; a full Rgb565 framebuffer left about 49 KB, which
 //! the RMK main task overflows at boot (CPU lockup, endless resets).
 
 use core::fmt::Write as _;
+use core::sync::atomic::{AtomicBool, AtomicU32, Ordering};
 
 use embassy_nrf::gpio::{Level, Output, OutputDrive};
 use embassy_nrf::interrupt::typelevel::Binding;
 use embassy_nrf::peripherals::{P0_29, P1_11, P1_12, P1_13, P1_14, P1_15, PWM2, SPI3};
 use embassy_nrf::pwm::{DutyCycle, SimpleConfig, SimplePwm};
 use embassy_nrf::{Peri, interrupt, spim};
-use embassy_time::Delay;
+use embassy_futures::join::join;
+use embassy_futures::select::select;
+use embassy_sync::blocking_mutex::raw::CriticalSectionRawMutex;
+use embassy_sync::signal::Signal;
+use embassy_time::{Delay, Duration, Instant, Timer};
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
 use embedded_graphics::pixelcolor::raw::RawU16;
@@ -47,6 +56,18 @@ use static_cell::ConstStaticCell;
 
 /// Backlight brightness in percent (1-100). Prospector's default fixed value is 50.
 const BRIGHTNESS_PERCENT: u16 = 60;
+
+/// Backlight while idle, in percent (0 = off).
+const DIM_PERCENT: u16 = 10;
+/// No key or layer change for this long: dim the backlight.
+const DIM_AFTER_MS: u32 = 60_000;
+/// No key or layer change for this long: backlight off.
+const OFF_AFTER_MS: u32 = 5 * 60_000;
+/// Neither half connected for this long: backlight off. Long enough for the
+/// halves to reconnect after the dongle boots or a half restarts.
+const OFFLINE_OFF_AFTER_MS: u32 = 30_000;
+/// Length of the fade when dimming or turning off. Waking is instant.
+const FADE_MS: u32 = 400;
 
 /// Layer names, in the same order as the [[keymap.layer]] entries in keyboard.toml.
 /// Keep this list in sync when you add, remove or rename layers.
@@ -94,8 +115,8 @@ static STAGING: ConstStaticCell<[u8; W * STAGING_ROWS * 2]> = ConstStaticCell::n
 /// also draws the first frame on boot and flushes rate-limited redraws.
 pub struct Screen {
     inner: Inner,
-    // Keeps the backlight PWM running; dropping it would turn the backlight off.
-    _backlight: SimplePwm<'static>,
+    /// Backlight PWM, driven by `backlight_loop`.
+    backlight: SimplePwm<'static>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -112,10 +133,9 @@ pub async fn init(
 ) -> Screen {
     // Backlight: 1 kHz PWM, high = on.
     let mut bl = SimplePwm::new_1ch(pwm, backlight, &SimpleConfig::default());
-    let max = bl.max_duty();
-    let pct = BRIGHTNESS_PERCENT.clamp(1, 100);
-    // "inverted" duty = output high while the counter is below the value.
-    bl.set_duty(0, DutyCycle::inverted((max as u32 * pct as u32 / 100) as u16));
+    set_backlight(&mut bl, BRIGHTNESS_PERCENT);
+    LAST_ACTIVITY_MS.store(now_ms(), Ordering::Relaxed);
+    OFFLINE_SINCE_MS.store(now_ms(), Ordering::Relaxed);
 
     // SPI bus, 32 MHz (SPIM3 is the only instance that can do it; Prospector runs 31 MHz).
     let mut cfg = spim::Config::default();
@@ -144,13 +164,14 @@ pub async fn init(
     let lcd: Lcd = PaletteLcd::new(display, FRAMEBUFFER.take(), STAGING.take());
     Screen {
         inner: DisplayProcessor::with_renderer(lcd, ProspectorRenderer::default()),
-        _backlight: bl,
+        backlight: bl,
     }
 }
 
 impl Runnable for Screen {
     async fn run(&mut self) -> ! {
-        self.inner.run().await
+        let Self { inner, backlight } = self;
+        join(inner.run(), backlight_loop(backlight)).await.0
     }
 }
 
@@ -166,7 +187,114 @@ impl Processor for Screen {
     }
 
     async fn process_loop(&mut self) -> ! {
-        self.inner.run().await
+        self.run().await
+    }
+}
+
+// ───────────────────────── Backlight ─────────────────────────
+
+/// Last key press, layer change or half reconnecting (ms since boot, wrapping).
+static LAST_ACTIVITY_MS: AtomicU32 = AtomicU32::new(0);
+/// Whether at least one half is connected.
+static ANY_CONNECTED: AtomicBool = AtomicBool::new(false);
+/// When the last half disconnected (ms since boot, wrapping).
+static OFFLINE_SINCE_MS: AtomicU32 = AtomicU32::new(0);
+/// Wakes `backlight_loop` early when any of the above changes.
+static BACKLIGHT_WAKE: Signal<CriticalSectionRawMutex, ()> = Signal::new();
+
+fn now_ms() -> u32 {
+    Instant::now().as_millis() as u32
+}
+
+/// Backlight level for the current state, and how many ms until that level
+/// would change on its own (`None`: only an event can change it).
+///
+/// `idle_ms`: time since the last key press, layer change or reconnect.
+/// `offline_ms`: time since the last half disconnected, `None` while at
+/// least one half is connected.
+pub fn backlight_target(idle_ms: u32, offline_ms: Option<u32>) -> (u16, Option<u32>) {
+    let mut next: Option<u32> = None;
+    let mut soonest = |deadline: u32, elapsed: u32| {
+        if elapsed < deadline {
+            let left = deadline - elapsed;
+            next = Some(next.map_or(left, |n: u32| n.min(left)));
+        }
+    };
+    if let Some(off) = offline_ms {
+        soonest(OFFLINE_OFF_AFTER_MS, off);
+    }
+    soonest(DIM_AFTER_MS, idle_ms);
+    soonest(OFF_AFTER_MS, idle_ms);
+
+    let pct = if offline_ms.is_some_and(|off| off >= OFFLINE_OFF_AFTER_MS) || idle_ms >= OFF_AFTER_MS {
+        return (0, None); // fully off: only an event can change it
+    } else if idle_ms >= DIM_AFTER_MS {
+        DIM_PERCENT
+    } else {
+        BRIGHTNESS_PERCENT
+    };
+    (pct, next)
+}
+
+fn set_backlight(bl: &mut SimplePwm<'static>, pct: u16) {
+    let max = bl.max_duty() as u32;
+    // "inverted" duty = output high while the counter is below the value,
+    // so 0 keeps the pin low (backlight off).
+    bl.set_duty(0, DutyCycle::inverted((max * pct.min(100) as u32 / 100) as u16));
+}
+
+async fn backlight_loop(bl: &mut SimplePwm<'static>) -> ! {
+    let mut current = BRIGHTNESS_PERCENT;
+    loop {
+        let now = now_ms();
+        let idle = now.wrapping_sub(LAST_ACTIVITY_MS.load(Ordering::Relaxed));
+        let offline = (!ANY_CONNECTED.load(Ordering::Relaxed))
+            .then(|| now.wrapping_sub(OFFLINE_SINCE_MS.load(Ordering::Relaxed)));
+        let (target, next) = backlight_target(idle, offline);
+
+        if target > current {
+            // Waking up: no fade, the screen should be there right away.
+            set_backlight(bl, target);
+            current = target;
+        } else if target < current {
+            const STEPS: u32 = 20;
+            let from = current as u32;
+            for step in 1..=STEPS {
+                let pct = from - (from - target as u32) * step / STEPS;
+                set_backlight(bl, pct as u16);
+                if select(Timer::after(Duration::from_millis((FADE_MS / STEPS) as u64)), BACKLIGHT_WAKE.wait())
+                    .await
+                    .is_second()
+                {
+                    // Activity during the fade: stop fading and re-evaluate.
+                    current = pct as u16;
+                    BACKLIGHT_WAKE.signal(());
+                    break;
+                }
+                current = pct as u16;
+            }
+        }
+
+        match next {
+            Some(ms) => {
+                select(Timer::after(Duration::from_millis(ms as u64)), BACKLIGHT_WAKE.wait()).await;
+            }
+            None => BACKLIGHT_WAKE.wait().await,
+        }
+    }
+}
+
+/// Called from the renderer on every redraw.
+fn note_screen_state(key_pressed: bool, layer_or_mods_changed: bool, any_connected: bool) {
+    let was_connected = ANY_CONNECTED.swap(any_connected, Ordering::Relaxed);
+    let reconnected = any_connected && !was_connected;
+    if !any_connected && was_connected {
+        OFFLINE_SINCE_MS.store(now_ms(), Ordering::Relaxed);
+        BACKLIGHT_WAKE.signal(());
+    }
+    if key_pressed || layer_or_mods_changed || reconnected {
+        LAST_ACTIVITY_MS.store(now_ms(), Ordering::Relaxed);
+        BACKLIGHT_WAKE.signal(());
     }
 }
 
@@ -421,6 +549,14 @@ impl DisplayRenderer<Rgb565> for ProspectorRenderer {
     fn render<D: DrawTarget<Color = Rgb565>>(&mut self, ctx: &RenderContext, d: &mut D) {
         let now = Snapshot::from_ctx(ctx);
         let prev = self.shown;
+        // Caps Lock (mods[4]) is left out: the host can change it from
+        // another keyboard, which should not wake this screen.
+        let layer_or_mods_changed = prev.is_some_and(|p| p.layer != now.layer || p.mods[..4] != now.mods[..4]);
+        note_screen_state(
+            ctx.key_press_latch,
+            layer_or_mods_changed,
+            now.halves.iter().any(|h| h.connected),
+        );
         if prev == Some(now) {
             return; // nothing changed -> nothing drawn -> nothing sent
         }
