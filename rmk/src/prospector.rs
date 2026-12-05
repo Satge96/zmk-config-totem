@@ -11,6 +11,11 @@
 //!
 //! Only the parts of the screen that changed are redrawn and sent, so typing
 //! does not cause any SPI traffic unless a layer/modifier/battery changes.
+//!
+//! The framebuffer stores 4 bits per pixel (a 16-colour palette, 33.6 KB)
+//! instead of Rgb565 (134.4 KB). With flip-link the stack gets whatever RAM
+//! the statics leave over; a full Rgb565 framebuffer left about 49 KB, which
+//! the RMK main task overflows at boot (CPU lockup, endless resets).
 
 use core::fmt::Write as _;
 
@@ -22,17 +27,17 @@ use embassy_nrf::{Peri, interrupt, spim};
 use embassy_time::Delay;
 use embedded_graphics::mono_font::{MonoFont, MonoTextStyle};
 use embedded_graphics::pixelcolor::Rgb565;
+use embedded_graphics::pixelcolor::raw::RawU16;
 use embedded_graphics::prelude::*;
 use embedded_graphics::primitives::{Circle, PrimitiveStyle, PrimitiveStyleBuilder, Rectangle, RoundedRectangle};
 use embedded_graphics::text::{Alignment, Baseline, Text, TextStyleBuilder};
 use embedded_hal_bus::spi::ExclusiveDevice;
 use rmk::core_traits::Runnable;
-use rmk::display::drivers::lcd_async::LcdAsyncDisplay;
 use rmk::display::lcd_async::interface::SpiInterface;
 use rmk::display::lcd_async::models::ST7789;
 use rmk::display::lcd_async::options::{ColorInversion, ColorOrder, Orientation, Rotation};
 use rmk::display::lcd_async::{Builder, Display};
-use rmk::display::{DisplayProcessor, DisplayRenderer, RenderContext};
+use rmk::display::{DisplayDriver, DisplayProcessor, DisplayRenderer, RenderContext};
 use rmk::event::EventSubscriber;
 use rmk::processor::Processor;
 use rmk::types::battery::BatteryStatus;
@@ -71,12 +76,16 @@ const SMALL: MonoFont<'static> = embedded_graphics::mono_font::ascii::FONT_9X15_
 
 type Spi = ExclusiveDevice<spim::Spim<'static>, Output<'static>, Delay>;
 type Iface = SpiInterface<Spi, Output<'static>>;
-type Lcd = LcdAsyncDisplay<Iface, ST7789, Output<'static>, &'static mut [u8; W * H * 2], W, H>;
+type Lcd = PaletteLcd;
 type Inner = DisplayProcessor<Lcd, ProspectorRenderer>;
 
-/// Framebuffer (W*H*2 = 134 400 bytes). Zero-initialised static, so it lives
-/// in .bss and is never built on the stack.
-static FRAMEBUFFER: ConstStaticCell<[u8; W * H * 2]> = ConstStaticCell::new([0; W * H * 2]);
+/// Framebuffer: 4 bits per pixel, two pixels per byte (W*H/2 = 33 600 bytes).
+/// Zero = palette entry 0 = BG. Zero-initialised static, so it lives in .bss.
+static FRAMEBUFFER: ConstStaticCell<[u8; W * H / 2]> = ConstStaticCell::new([0; W * H / 2]);
+
+/// Rows converted to Rgb565 per SPI transfer when flushing.
+const STAGING_ROWS: usize = 8;
+static STAGING: ConstStaticCell<[u8; W * STAGING_ROWS * 2]> = ConstStaticCell::new([0; W * STAGING_ROWS * 2]);
 
 /// The screen processor registered in `dongle.rs`.
 ///
@@ -132,7 +141,7 @@ pub async fn init(
         .await
         .unwrap();
 
-    let lcd: Lcd = LcdAsyncDisplay::new(display, FRAMEBUFFER.take());
+    let lcd: Lcd = PaletteLcd::new(display, FRAMEBUFFER.take(), STAGING.take());
     Screen {
         inner: DisplayProcessor::with_renderer(lcd, ProspectorRenderer::default()),
         _backlight: bl,
@@ -158,6 +167,189 @@ impl Processor for Screen {
 
     async fn process_loop(&mut self) -> ! {
         self.inner.run().await
+    }
+}
+
+// ───────────────────────── 4-bit framebuffer driver ─────────────────────────
+
+/// ST7789 driver with a 16-colour palette framebuffer.
+///
+/// Colours get a palette slot the first time they are drawn (slot 0 is BG);
+/// once all 16 slots are taken, further colours map to the nearest one.
+/// Changed areas are tracked and only those are converted to Rgb565 and sent.
+pub struct PaletteLcd {
+    display: Display<Iface, ST7789, Output<'static>>,
+    buf: &'static mut [u8; W * H / 2],
+    staging: &'static mut [u8; W * STAGING_ROWS * 2],
+    palette: [Rgb565; 16],
+    used: usize,
+    /// Changed area, inclusive: (x0, y0, x1, y1).
+    dirty: Option<(usize, usize, usize, usize)>,
+}
+
+impl PaletteLcd {
+    fn new(
+        display: Display<Iface, ST7789, Output<'static>>,
+        buf: &'static mut [u8; W * H / 2],
+        staging: &'static mut [u8; W * STAGING_ROWS * 2],
+    ) -> Self {
+        let mut palette = [BG; 16];
+        palette[0] = BG;
+        Self {
+            display,
+            buf,
+            staging,
+            palette,
+            used: 1,
+            dirty: None,
+        }
+    }
+
+    fn index_of(&mut self, c: Rgb565) -> u8 {
+        if let Some(i) = self.palette[..self.used].iter().position(|p| *p == c) {
+            return i as u8;
+        }
+        if self.used < self.palette.len() {
+            self.palette[self.used] = c;
+            self.used += 1;
+            return (self.used - 1) as u8;
+        }
+        // Palette full: nearest colour (green has 6 bits, red/blue 5).
+        let dist = |p: &Rgb565| {
+            let dr = (p.r() as i32 - c.r() as i32) * 2;
+            let dg = p.g() as i32 - c.g() as i32;
+            let db = (p.b() as i32 - c.b() as i32) * 2;
+            dr * dr + dg * dg + db * db
+        };
+        let mut best = 0;
+        for i in 1..self.palette.len() {
+            if dist(&self.palette[i]) < dist(&self.palette[best]) {
+                best = i;
+            }
+        }
+        best as u8
+    }
+
+    fn set(&mut self, x: usize, y: usize, i: u8) {
+        let n = y * W + x;
+        let b = &mut self.buf[n / 2];
+        *b = if n % 2 == 0 { (*b & 0xF0) | i } else { (*b & 0x0F) | (i << 4) };
+    }
+
+    fn mark(&mut self, x0: usize, y0: usize, x1: usize, y1: usize) {
+        self.dirty = Some(match self.dirty {
+            None => (x0, y0, x1, y1),
+            Some((a, b, c, d)) => (a.min(x0), b.min(y0), c.max(x1), d.max(y1)),
+        });
+    }
+}
+
+impl OriginDimensions for PaletteLcd {
+    fn size(&self) -> Size {
+        Size::new(W as u32, H as u32)
+    }
+}
+
+impl DrawTarget for PaletteLcd {
+    type Color = Rgb565;
+    type Error = core::convert::Infallible;
+
+    fn draw_iter<I>(&mut self, pixels: I) -> Result<(), Self::Error>
+    where
+        I: IntoIterator<Item = Pixel<Rgb565>>,
+    {
+        let mut last: Option<(Rgb565, u8)> = None;
+        let (mut x0, mut y0, mut x1, mut y1) = (usize::MAX, usize::MAX, 0, 0);
+        for Pixel(p, c) in pixels {
+            if p.x < 0 || p.y < 0 || p.x as usize >= W || p.y as usize >= H {
+                continue;
+            }
+            let i = match last {
+                Some((lc, li)) if lc == c => li,
+                _ => {
+                    let i = self.index_of(c);
+                    last = Some((c, i));
+                    i
+                }
+            };
+            let (x, y) = (p.x as usize, p.y as usize);
+            self.set(x, y, i);
+            x0 = x0.min(x);
+            y0 = y0.min(y);
+            x1 = x1.max(x);
+            y1 = y1.max(y);
+        }
+        if x0 <= x1 && y0 <= y1 {
+            self.mark(x0, y0, x1, y1);
+        }
+        Ok(())
+    }
+
+    fn fill_solid(&mut self, area: &Rectangle, color: Rgb565) -> Result<(), Self::Error> {
+        let area = area.intersection(&self.bounding_box());
+        let Some(br) = area.bottom_right() else {
+            return Ok(());
+        };
+        let i = self.index_of(color);
+        let (x0, y0, x1, y1) = (area.top_left.x as usize, area.top_left.y as usize, br.x as usize, br.y as usize);
+        for y in y0..=y1 {
+            for x in x0..=x1 {
+                self.set(x, y, i);
+            }
+        }
+        self.mark(x0, y0, x1, y1);
+        Ok(())
+    }
+
+    fn clear(&mut self, color: Rgb565) -> Result<(), Self::Error> {
+        let i = self.index_of(color);
+        self.buf.fill(i | (i << 4));
+        self.mark(0, 0, W - 1, H - 1);
+        Ok(())
+    }
+}
+
+impl DisplayDriver for PaletteLcd {
+    async fn init(&mut self) {}
+
+    async fn flush(&mut self) {
+        let Some((x0, y0, x1, y1)) = self.dirty else {
+            return;
+        };
+        let w = x1 - x0 + 1;
+        let rows_per_pass = (W * STAGING_ROWS / w).max(1);
+        let Self {
+            display,
+            buf,
+            staging,
+            palette,
+            ..
+        } = self;
+        let mut y = y0;
+        while y <= y1 {
+            let n = rows_per_pass.min(y1 + 1 - y);
+            let mut k = 0;
+            for row in y..y + n {
+                for x in x0..=x1 {
+                    let px = row * W + x;
+                    let byte = buf[px / 2];
+                    let i = if px % 2 == 0 { byte & 0x0F } else { byte >> 4 };
+                    let be = RawU16::from(palette[i as usize]).into_inner().to_be_bytes();
+                    staging[k] = be[0];
+                    staging[k + 1] = be[1];
+                    k += 2;
+                }
+            }
+            if display
+                .show_raw_data(x0 as u16, y as u16, w as u16, n as u16, &staging[..k])
+                .await
+                .is_err()
+            {
+                return; // keep `dirty`, retry on the next flush
+            }
+            y += n;
+        }
+        self.dirty = None;
     }
 }
 
