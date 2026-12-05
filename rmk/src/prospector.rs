@@ -45,7 +45,9 @@ const BRIGHTNESS_PERCENT: u16 = 60;
 
 /// Layer names, in the same order as the [[keymap.layer]] entries in keyboard.toml.
 /// Keep this list in sync when you add, remove or rename layers.
-const LAYER_NAMES: [&str; 7] = ["c_base", "brackets", "sym_rest", "sym_top", "f_and_arr", "numpad", "qwerty"];
+const LAYER_NAMES: [&str; 8] = [
+    "c_base", "brackets", "sym_rest", "sym_top", "f_and_arr", "numpad", "qwerty", "viewer",
+];
 
 /// Screen size in landscape.
 const W: usize = 280;
