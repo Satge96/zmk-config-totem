@@ -151,6 +151,9 @@ gap_timeout = "200ms"
 #     For same-hand shortcuts hold the mod past hold_timeout, or use the other hand.
 #   enable_flow_tap + prior_idle_time (150ms, above): fast typing -> always letters.
 HRM = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "200ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
+# Gui pinkies (A and O, and the same positions on qwerty): same as HRM but
+# hold_timeout 300ms, so a slow pinky roll stays a letter instead of Gui.
+HRM_GUI = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "300ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
 # Layer thumbs (LT keys): the layer turns on as soon as another key is pressed
 # while the thumb is down (hold_on_other_press), no 200ms wait.
 THUMB = { hold_on_other_press = true, hold_timeout = "200ms", gap_timeout = "200ms" }
@@ -189,7 +192,7 @@ name = "c_base"
 # AltGr (RAlt) moved to the bottom row, ring finger: hold X or Dot.
 keys = """
          Q                  W                  F                   P                  G            J          L                  U                   Y                  Insert
-         MT(A, LGui, HRM)   MT(R, LAlt, HRM)   MT(S, LShift, HRM)  MT(T, LCtrl, HRM)  D            H          MT(N, RCtrl, HRM)  MT(E, RShift, HRM)  MT(I, LAlt, HRM)   MT(O, RGui, HRM)
+         MT(A, LGui, HRM_GUI)   MT(R, LAlt, HRM)   MT(S, LShift, HRM)  MT(T, LCtrl, HRM)  D            H          MT(N, RCtrl, HRM)  MT(E, RShift, HRM)  MT(I, LAlt, HRM)   MT(O, RGui, HRM_GUI)
   LShift Z                  MT(X, RAlt, HRM)   C                   V                  B            K          M                  Comma               MT(Dot, RAlt, HRM) Escape  RShift
                                                LT(5, Delete, THUMB) Backspace        LT(1, Enter, THUMB) LT(2, Tab, THUMB) LT(4, Space, THUMB_SPACE) MO(3)
 """
@@ -254,7 +257,7 @@ name = "qwerty"
 # Thumbs are identical to c_base.
 keys = """
          Q                  W                  E                    R                  T       Y       U                  I                    O                  P
-         MT(A, LGui, HRM)   MT(S, LAlt, HRM)   MT(D, LShift, HRM)   MT(F, LCtrl, HRM)  G       H       MT(J, RCtrl, HRM)  MT(K, RShift, HRM)   MT(L, LAlt, HRM)   MT(Insert, RGui, HRM)
+         MT(A, LGui, HRM_GUI)   MT(S, LAlt, HRM)   MT(D, LShift, HRM)   MT(F, LCtrl, HRM)  G       H       MT(J, RCtrl, HRM)  MT(K, RShift, HRM)   MT(L, LAlt, HRM)   MT(Insert, RGui, HRM_GUI)
   LShift Z                  MT(X, RAlt, HRM)   C                    V                  B       N       M                  Comma                MT(Dot, RAlt, HRM) TO(0)  RShift
                               LT(5, Delete, THUMB) Backspace       LT(1, Enter, THUMB) LT(2, Tab, THUMB) LT(4, Space, THUMB_SPACE) MO(3)
 """
