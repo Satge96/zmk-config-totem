@@ -29,6 +29,13 @@ const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 /// Topics are best-effort, so state that has no topic (split halves) or may
 /// have been missed is re-read this often.
 const POLL_INTERVAL: Duration = Duration::from_secs(5);
+/// Bound on one status poll. The library has no request timeout, so without
+/// this a dongle that went away without a clean USB error (a quick reset,
+/// sleep/resume) leaves a request waiting forever: the viewer stays
+/// "connected" to a dead session and never scans again.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(3);
+/// Bound on reading layout + keymap (many requests).
+const LOAD_TIMEOUT: Duration = Duration::from_secs(15);
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub enum LinkStatus {
@@ -198,13 +205,28 @@ fn connect_error_hint(e: &RynkHostError) -> String {
 
 enum Never {}
 
+/// Run `f`, failing with a transport error if it takes longer than `limit`.
+async fn bounded<T>(
+    limit: Duration,
+    what: &'static str,
+    f: impl std::future::Future<Output = Result<T, RynkHostError>>,
+) -> Result<T, RynkHostError> {
+    match tokio::time::timeout(limit, f).await {
+        Ok(r) => r,
+        Err(_) => Err(RynkHostError::Transport(
+            what,
+            format!("no reply within {} s", limit.as_secs()),
+        )),
+    }
+}
+
 async fn run_session(
     client: &Client,
     shared: &Shared,
     rx: &mut mpsc::UnboundedReceiver<Command>,
     on_change: &impl Fn(),
 ) -> Result<Never, RynkHostError> {
-    load_everything(client, shared).await?;
+    bounded(LOAD_TIMEOUT, "load", load_everything(client, shared)).await?;
     on_change();
 
     let topics = async {
@@ -225,7 +247,7 @@ async fn run_session(
     let poll = async {
         loop {
             tokio::time::sleep(POLL_INTERVAL).await;
-            poll_status(client, shared).await?;
+            bounded(REQUEST_TIMEOUT, "status poll", poll_status(client, shared)).await?;
             on_change();
         }
         #[allow(unreachable_code)]
@@ -238,7 +260,7 @@ async fn run_session(
                 Command::Reload => {
                     shared.lock().unwrap().loaded = false;
                     on_change();
-                    load_everything(client, shared).await?;
+                    bounded(LOAD_TIMEOUT, "reload", load_everything(client, shared)).await?;
                     on_change();
                 }
             }
@@ -346,6 +368,18 @@ pub fn battery_text(b: &BatteryStatus) -> Option<String> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn bounded_turns_a_hung_request_into_an_error() {
+        let rt = tokio::runtime::Builder::new_current_thread().enable_all().build().unwrap();
+        let hung = std::future::pending::<Result<(), RynkHostError>>();
+        let err = rt
+            .block_on(bounded(Duration::from_millis(20), "status poll", hung))
+            .unwrap_err();
+        assert_eq!(err.to_string(), "transport status poll failed: no reply within 0 s");
+        let ok = rt.block_on(bounded(Duration::from_millis(20), "x", async { Ok::<_, RynkHostError>(7) }));
+        assert_eq!(ok.unwrap(), 7);
+    }
 
     #[test]
     fn toggle_layer_counts_entries_and_keeps_the_real_layer() {

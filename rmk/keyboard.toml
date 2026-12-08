@@ -1,6 +1,6 @@
 # TOTEM – RMK v0.9.0 config
 # Three Seeed XIAO nRF52840 (XIAO BLE) boards:
-#   totem_dongle  = split central, USB to the host, SSD1306 128x64 OLED (DEBO OLED2 0.96)
+#   totem_dongle  = split central, USB to the host, Prospector screen (ST7789 240x280)
 #   totem_left    = split peripheral 0
 #   totem_right   = split peripheral 1
 #
@@ -80,19 +80,10 @@ matrix_type = "normal"
 row_pins = ["P0_02"]
 col_pins = ["P0_03"]
 
-# DEBO OLED2 0.96 (SSD1306, 128x64, I2C 0x3C): VCC->3V3, GND->GND, SDA->D4, SCL->D5
-[split.central.display]
-driver = "ssd1306"
-size = "128x64"
-rotation = 0
-renderer = "OledRenderer"
-min_render_interval = 33
-
-[split.central.display.protocol.i2c]
-instance = "TWISPI0"
-sda = "P0_04"
-scl = "P0_05"
-address = 0x3C
+# Screen: Prospector (Waveshare 1.69" ST7789, SPI). It is set up in Rust
+# (src/dongle.rs + src/prospector.rs), because keyboard.toml only supports
+# I2C OLEDs. Pins used on the dongle XIAO: D3 RST, D6 backlight, D7 DC,
+# D8 SCK, D9 CS, D10 MOSI. D4/D5 are left free for the optional light sensor.
 
 # Left half (peripheral 0). col2row (RMK default) like the ZMK shield.
 [[split.peripheral]]
@@ -100,6 +91,11 @@ rows = 4
 cols = 5
 row_offset = 0
 col_offset = 0
+# XIAO on-board battery divider: VBAT -> 1M -> P0.31 -> 510k -> P0.14.
+# P0.14 is pulled low at boot in src/xiao_vbat.rs.
+battery_adc_pin = "P0_31"
+adc_divider_measured = 510
+adc_divider_total = 1510
 
 [split.peripheral.matrix]
 matrix_type = "normal"
@@ -112,6 +108,10 @@ rows = 4
 cols = 5
 row_offset = 0
 col_offset = 5
+# Same XIAO battery divider as the left half.
+battery_adc_pin = "P0_31"
+adc_divider_measured = 510
+adc_divider_total = 1510
 
 [split.peripheral.matrix]
 matrix_type = "normal"
@@ -151,6 +151,9 @@ gap_timeout = "200ms"
 #     For same-hand shortcuts hold the mod past hold_timeout, or use the other hand.
 #   enable_flow_tap + prior_idle_time (150ms, above): fast typing -> always letters.
 HRM = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "200ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
+# Gui pinkies (A and O, and the same positions on qwerty): same as HRM but
+# hold_timeout 600ms, so a slow pinky roll stays a letter instead of Gui.
+HRM_GUI = { enable_flow_tap = true, permissive_hold = true, unilateral_tap = true, hold_timeout = "600ms", gap_timeout = "200ms", quick_tap_timeout = "150ms" }
 # Layer thumbs (LT keys): the layer turns on as soon as another key is pressed
 # while the thumb is down (hold_on_other_press), no 200ms wait.
 THUMB = { hold_on_other_press = true, hold_timeout = "200ms", gap_timeout = "200ms" }
@@ -189,7 +192,7 @@ name = "c_base"
 # AltGr (RAlt) moved to the bottom row, ring finger: hold X or Dot.
 keys = """
          Q                  W                  F                   P                  G            J          L                  U                   Y                  Insert
-         MT(A, LGui, HRM)   MT(R, LAlt, HRM)   MT(S, LShift, HRM)  MT(T, LCtrl, HRM)  D            H          MT(N, RCtrl, HRM)  MT(E, RShift, HRM)  MT(I, LAlt, HRM)   MT(O, RGui, HRM)
+         MT(A, LGui, HRM_GUI)   MT(R, LAlt, HRM)   MT(S, LShift, HRM)  MT(T, LCtrl, HRM)  D            H          MT(N, RCtrl, HRM)  MT(E, RShift, HRM)  MT(I, LAlt, HRM)   MT(O, RGui, HRM_GUI)
   LShift Z                  MT(X, RAlt, HRM)   C                   V                  B            K          M                  Comma               MT(Dot, RAlt, HRM) Escape  RShift
                                                LT(5, Delete, THUMB) Backspace        LT(1, Enter, THUMB) LT(2, Tab, THUMB) LT(4, Space, THUMB_SPACE) MO(3)
 """
@@ -254,7 +257,7 @@ name = "qwerty"
 # Thumbs are identical to c_base.
 keys = """
          Q                  W                  E                    R                  T       Y       U                  I                    O                  P
-         MT(A, LGui, HRM)   MT(S, LAlt, HRM)   MT(D, LShift, HRM)   MT(F, LCtrl, HRM)  G       H       MT(J, RCtrl, HRM)  MT(K, RShift, HRM)   MT(L, LAlt, HRM)   MT(Insert, RGui, HRM)
+         MT(A, LGui, HRM_GUI)   MT(S, LAlt, HRM)   MT(D, LShift, HRM)   MT(F, LCtrl, HRM)  G       H       MT(J, RCtrl, HRM)  MT(K, RShift, HRM)   MT(L, LAlt, HRM)   MT(Insert, RGui, HRM_GUI)
   LShift Z                  MT(X, RAlt, HRM)   C                    V                  B       N       M                  Comma                MT(Dot, RAlt, HRM) TO(0)  RShift
                               LT(5, Delete, THUMB) Backspace       LT(1, Enter, THUMB) LT(2, Tab, THUMB) LT(4, Space, THUMB_SPACE) MO(3)
 """
