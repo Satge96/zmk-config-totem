@@ -131,6 +131,11 @@ clear_storage = false
 [rmk]
 combo_max_num = 8
 combo_max_length = 4
+# After 10 minutes without typing, the dongle switches its links to both
+# halves to RMK's power-saving connection parameters (an idle half draws
+# about 21 uA instead of 38 uA by RMK's own measurements). The next key
+# press is sent normally and switches them back.
+split_central_sleep_timeout_seconds = 600
 
 # ZMK &mt: tapping-term 200ms, tap-preferred, quick-tap 150ms, global-quick-tap.
 #   tap-preferred     -> normal mode (hold only after the timeout)
